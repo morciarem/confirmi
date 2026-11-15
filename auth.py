@@ -22,39 +22,42 @@ from security import (
     new_refresh_token,
     decode_token,
     hash_secret,
+    DUMMY_HASH,
 )
 from security import verify_password
 import schemas
-from utilities import add_to_db
-from config import auth_settings
+from config import auth_settings,settings
+from limiter import limiter
+from utilities import as_utc
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
-limiter = Limiter(key_func=get_remote_address)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 logger = logging.getLogger(__name__)
 
 UNAUTHORIZED = HTTPException(status_code=401, detail="Invalid credentials")
 
 
+def require_same_origin(request: Request):
+    if request.headers.get("origin") != settings.frontend_url.rstrip("/"):
+        raise HTTPException(403, "Forbidden")
 
 @router.post("/login")
 @limiter.limit("5/minute")
 def login(
     request: Request,
     response: Response,
-    email: str,
-    password: str,
+    login_request: schemas.LoginRequest,
     db: Session = Depends(get_db),
 ):
     owner = (
         db.query(models.Owner)
-        .filter(models.Owner.email == email)
+        .filter(models.Owner.email == login_request.email)
         .first()
     )
+    
+    valid_password = verify_password(login_request.password, owner.password_hash if owner else DUMMY_HASH) # avoid timing attacks by always calling verify_password, even if owner is None
 
-    if not owner or not verify_password(
-        password, owner.password_hash
-    ):
+    if not owner or not valid_password:
         raise HTTPException(
             status_code=401,
             detail="Invalid email or password",
@@ -105,32 +108,32 @@ def login(
     }
 
 
-@router.post("/refresh")
+@router.post("/refresh",dependencies=[Depends(require_same_origin)])
 @limiter.limit("5/minute")
-def refresh(refresh_token: str, request: Request, response: Response, db: Session = Depends(get_db),
-            ):
-    print(f"Received refresh token: {refresh_token}")
+def refresh(request: Request, response: Response, db: Session = Depends(get_db),
+            refresh_token: str | None = Cookie(default=None)):
     if not refresh_token:
-        print(f"Refresh token is missing")
         raise UNAUTHORIZED
     row = (db.query(models.RefreshToken)
-             .filter(models.RefreshToken.token_hash == refresh_token)
+             .filter(models.RefreshToken.token_hash == hash_secret(refresh_token))
              .with_for_update().first())        # lock row: two tabs can't both rotate it
     if not row:
-        print(f"Refresh token not found in database:")
         raise UNAUTHORIZED
-    
     now = datetime.now(timezone.utc)
+    sess = db.get(models.AuthSession, row.session_id)
+    GRACE = timedelta(seconds=20)  # allow a few seconds of overlap for double-tab refreshes
+
     if row.revoked_at is not None:
-        print(f"Refresh token has already been revoked")
-        # REUSE DETECTED: revoke the whole family
-        db.query(models.RefreshToken).filter(
-            models.RefreshToken.session_id == row.session_id,
-            models.RefreshToken.revoked_at.is_(None)).update({"revoked_at": now})
-        db.commit()
+        if now - as_utc(row.revoked_at) > GRACE:      # real reuse, not a double-tab race
+            # REUSE DETECTED: revoke the whole family
+            db.query(models.RefreshToken).filter(
+                models.RefreshToken.session_id == row.session_id,
+                models.RefreshToken.revoked_at.is_(None)).update({"revoked_at": now})
+            db.commit()
         raise UNAUTHORIZED
     if row.expires_at < now:
-        print(f"Refresh token has expired")
+        raise UNAUTHORIZED
+    if not sess or sess.revoked_at or as_utc(sess.expires_at) < now:
         raise UNAUTHORIZED
     owner_id = db.query(models.AuthSession.owner_id).filter(
         models.AuthSession.id == row.session_id).scalar()
@@ -140,16 +143,19 @@ def refresh(refresh_token: str, request: Request, response: Response, db: Sessio
     set_refresh_cookie(response, new_refresh)
     return {"access_token": create_access_token(str(owner_id)), "token_type": "bearer"}
 
-@router.post("/logout", status_code=204)
-def logout(refresh_token: str | None, response: Response, db: Session = Depends(get_db),
-           ):
+@router.post("/logout", status_code=204, dependencies=[Depends(require_same_origin)])
+@limiter.limit("5/minute")
+def logout(response: Response, db: Session = Depends(get_db),
+           refresh_token: str | None = Cookie(default=None)):
     if refresh_token:
         row = db.query(models.RefreshToken).filter(
-            models.RefreshToken.token_hash == refresh_token).first()
+            models.RefreshToken.token_hash == hash_secret(refresh_token)).first()
         if row:
             db.query(models.RefreshToken).filter(
                 models.RefreshToken.session_id == row.session_id,
                 models.RefreshToken.revoked_at.is_(None)).update({"revoked_at": datetime.now(timezone.utc)})
+            db.query(models.AuthSession).filter(
+                models.AuthSession.id == row.session_id).update({"expires_at": datetime.now(timezone.utc())})
             db.commit()
     response.delete_cookie("refresh_token", path="/auth")
 
@@ -161,7 +167,7 @@ def get_current_owner(
 ):
     try:
         payload = decode_token(token, expected_type="access")
-        owner_id = payload["sub"]
+        owner_id = uuid.UUID(payload["sub"])
     except (jwt.InvalidTokenError, TypeError, ValueError, KeyError):
         raise HTTPException(
             status_code=401,
@@ -200,3 +206,4 @@ def get_device_info(request: Request) -> str:
         parsed_ua = parse(user_agent_string)
         return f"{parsed_ua.browser.family} {parsed_ua.browser.version_string} on {parsed_ua.os.family} {parsed_ua.os.version_string}"
     return "Unknown Device"
+

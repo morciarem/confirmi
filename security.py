@@ -8,6 +8,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from config import auth_settings
 
 ph = PasswordHasher()
+DUMMY_HASH = ph.hash("not-a-real-password")
 
 # hash a secret
 def hash_secret(secret: str) -> str:
