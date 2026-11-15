@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from datetime import timedelta
 
 class EmailSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -15,8 +16,8 @@ class Settings(BaseSettings):
 class AuthSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
     secret_key: str
-    access_token_minutes: int = 15
-    refresh_token_days: int = 7
+    access_token_minutes: timedelta = timedelta(minutes=15)
+    refresh_token_days: timedelta = timedelta(days=7)
     algorithm: str = "HS256"
 
 email_settings = EmailSettings()

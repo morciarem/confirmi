@@ -30,7 +30,7 @@ def create_access_token(owner_id: str) -> str:
         "sub": owner_id,
         "type": "access",
         "iat": now,
-        "exp": now + timedelta(minutes=auth_settings.access_token_minutes),
+        "exp": now + auth_settings.access_token_minutes,
     }
     return jwt.encode(payload, auth_settings.secret_key, algorithm=auth_settings.algorithm)
 
@@ -55,9 +55,7 @@ def new_refresh_token(owner_id: str, jti: str) -> str:
         "type": "refresh",
         "jti": jti,
         "iat": now,
-        "exp": now + timedelta(
-            days=auth_settings.refresh_token_days
-        ),
+        "exp": now + auth_settings.refresh_token_days,
     }
 
     return jwt.encode(payload, auth_settings.secret_key, algorithm=auth_settings.algorithm)

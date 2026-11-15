@@ -1,9 +1,12 @@
 
 from datetime import datetime, timedelta, timezone
+from user_agents  import parse
 import uuid
 import jwt
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
+
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -23,16 +26,22 @@ from security import (
 from security import verify_password
 import schemas
 from utilities import add_to_db
+from config import auth_settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 limiter = Limiter(key_func=get_remote_address)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+logger = logging.getLogger(__name__)
+
+UNAUTHORIZED = HTTPException(status_code=401, detail="Invalid credentials")
+
 
 
 @router.post("/login")
 @limiter.limit("5/minute")
 def login(
     request: Request,
+    response: Response,
     email: str,
     password: str,
     db: Session = Depends(get_db),
@@ -57,7 +66,7 @@ def login(
     # Create a session for the owner
     auth_session = models.AuthSession(
         owner_id=owner.id,
-        session_label="Default Session",
+        session_label=get_device_info(request),
         expires_at=datetime.now(timezone.utc) + timedelta(days=7),
     )
 
@@ -68,66 +77,82 @@ def login(
         # Write pending inserts so auth_session.id is available
         db.flush()
         
+        print(f"Auth session created with ID: {auth_session.id} for owner ID: {owner.id}")
+        
 
-        # Generate the refresh token
-        jti = uuid.uuid4()
-        token = new_refresh_token(str(owner.id), str(jti))
-
-        # Create the refresh token record
-        refresh_token = models.RefreshToken(
-            session_id=auth_session.id,
-            jti=jti,
-            token_hash=hash_secret(token),
-        )
-
-        db.add(refresh_token)
+        refresh_token = issue_refresh(db, owner.id, auth_session.id)
+        
+        print(f"Refresh token issued for session ID: {auth_session.id} and owner ID: {owner.id}")
 
 
         # Commit both inserts together
         db.commit()
+        
 
     except Exception:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail="Login Failed. Please try again later.",
-        )
+        logger.exception("login failed for owner_id=%s", owner.id)   # prints full traceback
+        raise HTTPException(status_code=500, detail="Login Failed. Please try again later.")
 
-    
+    set_refresh_cookie(response, refresh_token)
+
     
 
 
     return {
         "access_token": create_access_token(str(owner.id)),
-        "refresh_token": token,
         "token_type": "bearer",
     }
 
 
 @router.post("/refresh")
 @limiter.limit("5/minute")
-def refresh_tokens(request: Request, token: str):
-    try:
-        payload = decode_token(
-            token,
-            expected_type="refresh",
-        )
-    except (jwt.InvalidTokenError, TypeError, ValueError):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired refresh token",
-        )
+def refresh(refresh_token: str, request: Request, response: Response, db: Session = Depends(get_db),
+            ):
+    print(f"Received refresh token: {refresh_token}")
+    if not refresh_token:
+        print(f"Refresh token is missing")
+        raise UNAUTHORIZED
+    row = (db.query(models.RefreshToken)
+             .filter(models.RefreshToken.token_hash == refresh_token)
+             .with_for_update().first())        # lock row: two tabs can't both rotate it
+    if not row:
+        print(f"Refresh token not found in database:")
+        raise UNAUTHORIZED
+    
+    now = datetime.now(timezone.utc)
+    if row.revoked_at is not None:
+        print(f"Refresh token has already been revoked")
+        # REUSE DETECTED: revoke the whole family
+        db.query(models.RefreshToken).filter(
+            models.RefreshToken.session_id == row.session_id,
+            models.RefreshToken.revoked_at.is_(None)).update({"revoked_at": now})
+        db.commit()
+        raise UNAUTHORIZED
+    if row.expires_at < now:
+        print(f"Refresh token has expired")
+        raise UNAUTHORIZED
+    owner_id = db.query(models.AuthSession.owner_id).filter(
+        models.AuthSession.id == row.session_id).scalar()
+    row.revoked_at = now
+    new_refresh = issue_refresh(db, owner_id, row.session_id)
+    db.commit()
+    set_refresh_cookie(response, new_refresh)
+    return {"access_token": create_access_token(str(owner_id)), "token_type": "bearer"}
 
-    owner_id = payload["sub"]
+@router.post("/logout", status_code=204)
+def logout(refresh_token: str | None, response: Response, db: Session = Depends(get_db),
+           ):
+    if refresh_token:
+        row = db.query(models.RefreshToken).filter(
+            models.RefreshToken.token_hash == refresh_token).first()
+        if row:
+            db.query(models.RefreshToken).filter(
+                models.RefreshToken.session_id == row.session_id,
+                models.RefreshToken.revoked_at.is_(None)).update({"revoked_at": datetime.now(timezone.utc)})
+            db.commit()
+    response.delete_cookie("refresh_token", path="/auth")
 
-    # In production, verify the refresh token is still
-    # active in your database before issuing new tokens.
-
-    return {
-        "access_token": create_access_token(owner_id),
-        "refresh_token": new_refresh_token(owner_id, payload["jti"]),
-        "token_type": "bearer",
-    }
 
 
 def get_current_owner(
@@ -150,3 +175,28 @@ def get_current_owner(
         raise HTTPException(status_code=401, detail="Owner not found")
 
     return owner
+
+def set_refresh_cookie(resp: Response, token: str):
+    resp.set_cookie("refresh_token", token, max_age=int(auth_settings.refresh_token_days.total_seconds()),
+                    httponly=True, secure=True, samesite="strict", path="/auth")
+    
+def issue_refresh(db, owner_id, session_id) -> str:
+    # Generate the refresh token
+    jti = uuid.uuid4()
+    token = new_refresh_token(str(owner_id), str(jti))
+
+    # Create the refresh token record
+    refresh_token = models.RefreshToken(
+        session_id=session_id,
+        jti=jti,
+        token_hash=hash_secret(token),
+    )
+
+    db.add(refresh_token)
+    return token
+def get_device_info(request: Request) -> str:
+    user_agent_string = request.headers.get("user-agent")
+    if user_agent_string:
+        parsed_ua = parse(user_agent_string)
+        return f"{parsed_ua.browser.family} {parsed_ua.browser.version_string} on {parsed_ua.os.family} {parsed_ua.os.version_string}"
+    return "Unknown Device"
