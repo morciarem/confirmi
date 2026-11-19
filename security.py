@@ -10,9 +10,18 @@ from config import auth_settings
 ph = PasswordHasher()
 DUMMY_HASH = ph.hash("not-a-real-password")
 
-# hash a secret
-def hash_secret(secret: str) -> str:
-    return hashlib.sha256(secret.encode()).hexdigest()
+def hash_secret(plain: str) -> str:
+    return ph.hash(plain)
+
+def new_refresh_token() -> str:
+    return secrets.token_urlsafe(48)          # opaque, no JWT
+
+def create_access_token(owner_id, session_id) -> str:
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {"sub": str(owner_id), "sid": str(session_id), "type": "access",
+         "iat": now, "exp": now + auth_settings.access_token_minutes},
+        auth_settings.secret_key, algorithm=auth_settings.algorithm)
 
 # generate a random verification code for pending owners
 def generate_verification_code() -> str:
@@ -25,38 +34,15 @@ def verify_password(plain: str, hashed: str) -> bool:
     except (VerificationError, InvalidHashError):
         return False
     
-def create_access_token(owner_id: str) -> str:
-    now = datetime.now(timezone.utc)
-    payload = {
-        "sub": owner_id,
-        "type": "access",
-        "iat": now,
-        "exp": now + auth_settings.access_token_minutes,
-    }
-    return jwt.encode(payload, auth_settings.secret_key, algorithm=auth_settings.algorithm)
 
 def decode_token(token: str, expected_type: str) -> dict:
     payload = jwt.decode(
         token,
         auth_settings.secret_key,
         algorithms=[auth_settings.algorithm],                      # pinned, never read from the token
-        options={"require": ["exp", "sub", "type"]},
+        options={"require": ["exp", "sub", "sid", "type"]},
     )
     if payload["type"] != expected_type:
         raise jwt.InvalidTokenError("wrong token type")
     return payload
 
-
-
-def new_refresh_token(owner_id: str, jti: str) -> str:
-    now = datetime.now(timezone.utc)
-
-    payload = {
-        "sub": owner_id,
-        "type": "refresh",
-        "jti": jti,
-        "iat": now,
-        "exp": now + auth_settings.refresh_token_days,
-    }
-
-    return jwt.encode(payload, auth_settings.secret_key, algorithm=auth_settings.algorithm)

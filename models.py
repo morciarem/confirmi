@@ -24,6 +24,7 @@ class PendingOwner(Base):
     password_hash = Column(TEXT, nullable=False)
     hashed_verification_code = Column(TEXT, nullable=False)
     phone = Column(TEXT)
+    attempts = Column(Integer, nullable=False, default=3)
     expires_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_at = Column(DateTime (timezone=True), nullable=False, server_default=func.now())
     
@@ -47,7 +48,6 @@ class RefreshToken(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id = Column(UUID(as_uuid=True), ForeignKey("auth_sessions.id"), nullable=False)
-    jti = Column(TEXT, unique=True, nullable=False)
     token_hash = Column(TEXT, unique=True, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     used_at = Column(DateTime(timezone=True), nullable=True)
