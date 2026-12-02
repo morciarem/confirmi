@@ -1,7 +1,7 @@
 import smtplib
 import ssl
 from email.message import EmailMessage
-from config import email_settings
+from app.config import email_settings
 
 
 

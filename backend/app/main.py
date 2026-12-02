@@ -2,22 +2,23 @@ from datetime import datetime,timezone
 import asyncio
 
 from contextlib import asynccontextmanager
-from tasks import cleanup_expired_users
+from app.tasks import cleanup_expired_users
 from argon2 import PasswordHasher
 from fastapi import FastAPI, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from typing import List
-from emailer import send_email
-import models, schemas
-from database import engine, get_db
-from security import generate_verification_code, hash_secret
-from config import settings
+from app.emailer import send_email
+import app.models as models, app.schemas as schemas
+from app.database import engine, get_db
+from app.security import generate_verification_code, hash_secret
+from app.config import settings
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from auth import router as auth_router
-from owner import router as owners_router
-from limiter import limiter
+from app.auth import router as auth_router
+from app.owner import router as owners_router
+from app.stores import router as stores_router
+from app.limiter import limiter
 
 
 
@@ -48,6 +49,7 @@ app.add_exception_handler(
 
 app.include_router(auth_router)
 app.include_router(owners_router)
+app.include_router(stores_router)
 
 models.Base.metadata.create_all(bind=engine)
 

@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete
 
-from database import SessionLocal
-from models import PendingOwner
+from app.database import SessionLocal
+from app.models import PendingOwner
 
 
 def delete_expired_pending_users():

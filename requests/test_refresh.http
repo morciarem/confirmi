@@ -1,0 +1,2 @@
+POST http://localhost:8000/auth/refresh
+Cookie: refresh_token=REMOVED_REFRESH_TOKEN

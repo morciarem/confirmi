@@ -5,7 +5,7 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
-from config import auth_settings
+from app.config import auth_settings
 
 ph = PasswordHasher()
 DUMMY_HASH = ph.hash("not-a-real-password")

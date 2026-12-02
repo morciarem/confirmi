@@ -15,20 +15,20 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-import models
-from database import get_db
-from security import (
+import app.models as models
+from app.database import get_db
+from app.security import (
     create_access_token,
     new_refresh_token,
     decode_token,
     hash_secret,
     DUMMY_HASH,
 )
-from security import verify_password
-import schemas
-from config import auth_settings,settings
-from limiter import limiter
-from utilities import as_utc
+from app.security import verify_password
+import app.schemas as schemas
+from app.config import auth_settings,settings
+from app.limiter import limiter
+from app.utilities import as_utc
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -72,7 +72,6 @@ def require_same_origin(request: Request):
 def login(request: Request, response: Response, data: schemas.LoginRequest,
           db: Session = Depends(get_db)):
     owner = db.query(models.Owner).filter(models.Owner.email == data.email).first()
-    logger.warning("Login owner password hash: %s and hash of the password provided: %s", owner.password_hash if owner else None, hash_secret(data.password))
     ok = verify_password(data.password, owner.password_hash if owner else DUMMY_HASH)
     if not owner or not ok:
         logger.info("failed login")
@@ -163,7 +162,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db),
 
 def set_refresh_cookie(resp: Response, token: str):
     resp.set_cookie("refresh_token", token, max_age=int(auth_settings.refresh_token_days.total_seconds()),
-                    httponly=True, secure=True, samesite="strict", path="/auth")
+                    httponly=True, samesite="strict", path="/auth")
     
 
 def get_device_info(request: Request) -> str:

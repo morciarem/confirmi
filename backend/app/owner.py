@@ -22,14 +22,14 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-import models
-import schemas
-from config import settings
-from database import get_db
-from emailer import send_email
-from limiter import limiter
-from security import generate_verification_code, hash_secret, verify_password, DUMMY_HASH
-from utilities import as_utc
+import app.models as models
+import app.schemas as schemas
+from app.config import settings
+from app.database import get_db
+from app.emailer import send_email
+from app.limiter import limiter
+from app.security import generate_verification_code, hash_secret, verify_password, DUMMY_HASH
+from app.utilities import as_utc
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,6 @@ def verify(
         .with_for_update()          # two parallel verifies cannot both succeed
         .first()
     )
-    logger.warning("verification code: %s and hashed verification code: %s", data.verification_code, pending.hashed_verification_code if pending else None)
 
     if pending is None:
         verify_password(data.verification_code, DUMMY_HASH)  # keep timing similar

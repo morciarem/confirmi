@@ -1,7 +1,7 @@
 import uuid
 from sqlalchemy import TEXT, UUID, Column, Integer, String, ForeignKey, DateTime, func
 from sqlalchemy.orm import relationship
-from database import Base
+from app.database import Base
 
 class Owner(Base):
     __tablename__ = "owners"
@@ -14,6 +14,18 @@ class Owner(Base):
     created_at = Column(DateTime (timezone=True), nullable=False, server_default=func.now())
     
     auth_sessions = relationship("AuthSession", back_populates="owner", cascade="all, delete-orphan")
+    stores = relationship("Store", back_populates="owner", cascade="all, delete-orphan")
+
+
+class Store(Base):
+    __tablename__ = "stores"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id = Column(UUID(as_uuid=True), ForeignKey("owners.id"), nullable=False)
+    name = Column(TEXT, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    owner = relationship("Owner", back_populates="stores")
     
 class PendingOwner(Base):
     __tablename__ = "pending_owners"
@@ -24,7 +36,7 @@ class PendingOwner(Base):
     password_hash = Column(TEXT, nullable=False)
     hashed_verification_code = Column(TEXT, nullable=False)
     phone = Column(TEXT)
-    attempts = Column(Integer, nullable=False, default=3)
+    attempts = Column(Integer, nullable=False, default=0)
     expires_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_at = Column(DateTime (timezone=True), nullable=False, server_default=func.now())
     
